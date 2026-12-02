@@ -120,6 +120,16 @@ def read_root():
     return {"message": "FinSight API is running"}
 
 
+@app.get("/health")
+def health_check():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"status": "ok", "database": "connected"}
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
+
+
 # ==========================================
 # AUTHENTICATION ENDPOINTS (/api/auth)
 # ==========================================

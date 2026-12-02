@@ -1,0 +1,135 @@
+name: FinSight CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-test:
+    name: Backend Tests (Python + PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: finsight
+          POSTGRES_PASSWORD: finsight_ci_password
+          POSTGRES_DB: finsight_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://finsight:finsight_ci_password@127.0.0.1:5432/finsight_test
+      SECRET_KEY: ci-test-secret-key
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: Backend/requirements.txt
+
+      - name: Install backend dependencies
+        working-directory: Backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify PostgreSQL schema initialization
+        working-directory: Backend
+        run: python -m app.init_db
+
+      - name: Run backend test suite
+        working-directory: Backend
+        run: python -m unittest discover -s tests -v
+
+  frontend-check:
+    name: Frontend Lint & Production Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: Frontend
+        run: npm ci
+
+      - name: Run ESLint
+        working-directory: Frontend
+        run: npm run lint
+
+      - name: Build production bundle
+        working-directory: Frontend
+        run: npm run build
+
+  docker-verify:
+    name: Verify Docker Images & Compose
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-check]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
+
+      - name: Build backend Docker image
+        run: docker build -t finsight-backend:ci ./Backend
+
+      - name: Build frontend Docker image
+        run: docker build -t finsight-frontend:ci ./Frontend
+
+  deploy-render:
+    name: Trigger Render Deployment (Gated)
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-check, docker-verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Trigger Render Backend Deploy Hook
+        env:
+          HOOK_URL: ${{ secrets.RENDER_BACKEND_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$HOOK_URL" ]; then
+            curl --fail --silent --show-error -X POST "$HOOK_URL"
+            echo "Triggered Render backend deployment."
+          else
+            echo "RENDER_BACKEND_DEPLOY_HOOK_URL secret not set; skipping gated backend deploy hook."
+          fi
+
+      - name: Trigger Render Frontend Deploy Hook
+        env:
+          HOOK_URL: ${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$HOOK_URL" ]; then
+            curl --fail --silent --show-error -X POST "$HOOK_URL"
+            echo "Triggered Render frontend deployment."
+          else
+            echo "RENDER_FRONTEND_DEPLOY_HOOK_URL secret not set; skipping gated frontend deploy hook."
+          fi

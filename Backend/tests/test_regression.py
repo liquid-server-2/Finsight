@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.analytics import compute_account_analytics
 from app.auth import create_access_token, hash_password, verify_password
+from app.cache import invalidate_account_cache
 from app.categorizer import categorize_transaction, is_valid_category
 from app.database import Base
 from app.hdfc_xls_parser import parse_hdfc_xls
@@ -65,6 +66,7 @@ class TestFullRegression(unittest.TestCase):
         self.session.commit()
 
     def tearDown(self):
+        invalidate_account_cache(self.account.id)
         self.session.query(MerchantRule).delete()
         self.session.query(Transaction).delete()
         self.session.query(Merchant).delete()

@@ -2,6 +2,7 @@
 
 > **FinSight is a full-stack personal finance analytics platform that transforms raw bank statements into structured transactions, spending insights, and financial risk signals.**
 
+[![FinSight CI/CD](https://github.com/liquid-server-2/Finsight/actions/workflows/ci.yml/badge.svg)](https://github.com/liquid-server-2/Finsight/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Render-blue?style=for-the-badge&logo=render)](https://finsight-frontend-ymn9.onrender.com)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github)](https://github.com/liquid-server-2/Finsight)
 
@@ -68,6 +69,7 @@ graph TD
         
         subgraph Services ["Core Engine & Processing"]
             HDFCParser["HDFC .xls Parser (xlrd)"]
+            Importer["Atomic Idempotent Importer"]
             Categorizer["Categorization Engine & Rules"]
             Analytics["Analytics & Aggregation Engine"]
             RiskEngine["Deterministic Risk Engine"]
@@ -75,16 +77,21 @@ graph TD
         
         CORSMW --> AuthModule
         AuthModule --> HDFCParser
-        AuthModule --> Categorizer
+        HDFCParser --> Importer
+        Importer --> Categorizer
         AuthModule --> Analytics
         AuthModule --> RiskEngine
     end
 
-    subgraph Data ["Data Tier"]
+    subgraph Data ["Data & Caching Tier"]
         ORM["SQLAlchemy 2.0 ORM"]
-        DB[(PostgreSQL Database / Supabase)]
+        DB[(PostgreSQL 16)]
+        Redis[(Redis 7 Cache-Aside)]
         Services --> ORM
         ORM --> DB
+        Analytics <--> Redis
+        RiskEngine <--> Redis
+        Importer -. "O(1) Cache Invalidation" .-> Redis
     end
 
     Client -- "HTTPS / credentials: 'include'" --> CORSMW
@@ -92,9 +99,23 @@ graph TD
 
 ---
 
+## Import Reliability, Idempotency & Caching
+
+Bank statement ingestion is designed to stay correct under retries, double-clicks, concurrent uploads, and partial failures:
+
+| Scenario | Database / Backend Guarantee |
+| :--- | :--- |
+| **Same account uploads the same file twice (sequentially or simultaneously)** | Enforced at the PostgreSQL layer via `UNIQUE(account_id, idempotency_key)` on `statement_imports` (defaults to content SHA-256 or explicit `Idempotency-Key` header). Concurrent requests serialize on the unique index; one commits and the other returns `duplicate: true` with zero duplicate rows. |
+| **Two legitimate identical payments on the same day** | Deduplication is scoped to the **statement import**, not a naive `(date, amount, merchant)` constraint—so two genuine ₹250 Swiggy debits on the same day are both preserved. |
+| **Mid-import crash / partial failure** | `StatementImport` and all `Transaction` rows commit inside a single PostgreSQL transaction. A mid-import failure rolls back completely (zero partial rows, zero orphan import keys), allowing an immediate clean retry. |
+| **Concurrent uploads across different accounts with new merchants** | Account-scoped keys allow identical files in different accounts independently, and merchant creation uses SQL `SAVEPOINT` (`session.begin_nested()`) so parallel inserts never abort the outer transaction. |
+| **Repeated analytics, summary, and risk reads** | Served via Redis cache-aside (`X-Cache: HIT \| MISS \| BYPASS`) using Pydantic JSON serialization to preserve exact `Decimal` precision, with `O(1)` key invalidation on imports/category edits and graceful fail-open fallback to PostgreSQL if Redis is unavailable. |
+
+---
+
 ## HDFC Bank `.xls` Ingestion Pipeline
 
-FinSight includes a specialized parser ([`Backend/app/hdfc_xls_parser.py`](file:///C:/Users/lvo/OneDrive/Desktop/Finsight/Backend/app/hdfc_xls_parser.py)) designed specifically for HDFC Bank's legacy Excel 97–2004 (`.xls` / BIFF8) statement exports:
+FinSight includes a specialized parser ([`Backend/app/hdfc_xls_parser.py`](Backend/app/hdfc_xls_parser.py)) designed specifically for HDFC Bank's legacy Excel 97–2004 (`.xls` / BIFF8) statement exports:
 
 1. **Header Row Discovery**: Dynamically scans the workbook rows to locate the transaction table header (identifying column anchors like `Date`, `Narration`, `Withdrawal Amt.`, `Deposit Amt.`, `Closing Balance`).
 2. **Metadata & Noise Filtering**: Automatically ignores non-transaction sections, such as account holder details, branch metadata, opening balance rows, and trailing summary statements.
@@ -106,7 +127,7 @@ FinSight includes a specialized parser ([`Backend/app/hdfc_xls_parser.py`](file:
 
 ## Deterministic Financial Risk Engine
 
-The Risk Engine ([`Backend/app/risk.py`](file:///C:/Users/lvo/OneDrive/Desktop/Finsight/Backend/app/risk.py)) evaluates account transactions using deterministic mathematical and heuristic rules without relying on external LLM services or arbitrary score generation:
+The Risk Engine ([`Backend/app/risk.py`](Backend/app/risk.py)) evaluates account transactions using deterministic mathematical and heuristic rules without relying on external LLM services or arbitrary score generation:
 
 ### Implemented Signals & Formulas
 
@@ -150,11 +171,11 @@ $$\text{Stability Score} = \max\left(0, \min\left(100, 100 - (N_{\text{HIGH}} \t
 ## Tech Stack
 
 ### Backend
-* **Runtime & Framework**: Python 3.11+, [FastAPI](https://fastapi.tiangolo.com/) `0.141.1`, [Starlette](https://www.starlette.io/)
-* **Database & ORM**: PostgreSQL, [SQLAlchemy](https://www.sqlalchemy.org/) `2.0.52`, [psycopg2-binary](https://www.psycopg.org/) `2.9.12`
+* **Runtime & Framework**: Python 3.12, [FastAPI](https://fastapi.tiangolo.com/) `0.141.1`, [Starlette](https://www.starlette.io/)
+* **Database, Caching & ORM**: PostgreSQL 16, Redis 7 (`redis-py`), [SQLAlchemy](https://www.sqlalchemy.org/) `2.0.52`, [psycopg2-binary](https://www.psycopg.org/) `2.9.12`
 * **Validation & Schemas**: [Pydantic](https://docs.pydantic.dev/) `v2.13.4`
 * **File Parsing**: [xlrd](https://github.com/python-excel/xlrd) `2.0.1` (Excel BIFF8 parser), [python-multipart](https://github.com/Kludex/python-multipart)
-* **Configuration & Server**: [python-dotenv](https://github.com/theskumar/python-dotenv), [Uvicorn](https://www.uvicorn.org/)
+* **Infrastructure & CI/CD**: Docker, Docker Compose, GitHub Actions (PostgreSQL 16 + Redis 7 service containers, gated Render deploy hooks), [Uvicorn](https://www.uvicorn.org/)
 
 ### Frontend
 * **UI Framework**: [React](https://react.dev/) `19.2.8`, [React DOM](https://react.dev/) `19.2.8`
@@ -289,7 +310,21 @@ Finsight/
 
 ## Local Development Setup
 
-### Prerequisites
+### Quick Start with Docker Compose (Recommended)
+
+Run the full stack (**PostgreSQL 16 + Redis 7 + FastAPI Backend + Nginx React Frontend**) with a single command:
+
+```bash
+git clone https://github.com/liquid-server-2/Finsight.git
+cd Finsight
+docker compose up --build
+```
+
+* **Frontend**: `http://localhost:5173`
+* **Backend API & Docs**: `http://localhost:8000/docs`
+* **Health Check**: `http://localhost:8000/health`
+
+### Manual Setup Prerequisites
 
 * **Python 3.11+**
 * **Node.js 18+** and **npm**
@@ -368,16 +403,17 @@ Finsight/
 
 ### Backend Automated Test Suite
 
-Run the full unit, security API, and regression test suite (20 tests):
+Run the full unit, security API, idempotency/concurrency, caching, and regression test suite (31 tests):
 ```bash
 cd Backend
-python -m unittest discover tests
+python -m unittest discover -s tests -v
 ```
 
 * **Test Coverage Highlights**:
-  * Unit tests for all 7 risk engine signals and Decimal monetary precision.
+  * Unit tests for all 7 risk engine signals and `Decimal` monetary precision.
   * Security tests verifying `401 Unauthorized` for unauthenticated requests and `403 Forbidden` for cross-user account access attempts.
-  * Regression tests verifying the end-to-end user lifecycle (registration, account creation, transaction categorization, and analytics).
+  * PostgreSQL idempotency & concurrency tests verifying sequential duplicates, simultaneous uploads (`threading.Barrier`), legitimate same-day duplicate transactions, mid-import rollback + retry, and cross-account isolation.
+  * Redis cache tests verifying cache hit/miss (`X-Cache`), `Decimal` roundtrip fidelity, mutation invalidation, and graceful fail-open fallback.
 
 ### Frontend Code Quality
 
@@ -402,7 +438,7 @@ npm run build
 ## Demo Data
 
 A synthetic statement file is provided in the repository root for testing:
-* [`transactions.csv`](file:///C:/Users/lvo/OneDrive/Desktop/Finsight/transactions.csv) — Contains 5 synthetic sample transactions.
+* [`transactions.csv`](transactions.csv) — Contains 5 synthetic sample transactions.
 
 > [!NOTE]
 > Do not commit or upload real personal or business bank statements to public repositories.

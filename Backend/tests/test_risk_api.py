@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.auth import create_access_token, get_current_user
+from app.cache import invalidate_account_cache
 from app.database import Base
 from app.main import get_account_risk
 from app.models import Account, Transaction, User
@@ -116,6 +117,8 @@ class TestRiskApi(unittest.TestCase):
         self.token_b = create_access_token(user_id=self.user_b.id, email=self.user_b.email)
 
     def tearDown(self):
+        invalidate_account_cache(self.account_a.id)
+        invalidate_account_cache(self.account_b.id)
         self.session.query(Transaction).delete()
         self.session.query(Account).delete()
         self.session.query(User).delete()

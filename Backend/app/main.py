@@ -26,6 +26,12 @@ from app.auth import (
     set_auth_cookie,
     verify_password,
 )
+from app.cache import (
+    get_cache_health,
+    get_cached_model,
+    invalidate_account_cache,
+    set_cached_model,
+)
 from app.categorizer import (
     SUPPORTED_CATEGORIES,
     categorize_transaction,
@@ -126,7 +132,11 @@ def health_check():
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "connected"}
+        return {
+            "status": "ok",
+            "database": "connected",
+            "cache": get_cache_health(),
+        }
     except Exception:
         raise HTTPException(status_code=503, detail="Database unavailable") from None
 
@@ -307,6 +317,7 @@ def update_transaction_category(
     transaction.category = payload.category.strip()
     session.commit()
     session.refresh(transaction)
+    invalidate_account_cache(transaction.account_id)
     return TransactionResponse.model_validate(transaction)
 
 
@@ -316,6 +327,7 @@ def update_transaction_category(
 )
 def get_account_summary(
     account_id: int,
+    response: Response = None,  # type: ignore[assignment]
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
@@ -327,6 +339,12 @@ def get_account_summary(
         raise HTTPException(
             status_code=403, detail="Forbidden: You do not have access to this account."
         )
+
+    cached = get_cached_model(account_id, "summary", AccountSummaryResponse)
+    if cached is not None:
+        if response is not None:
+            response.headers["X-Cache"] = "HIT"
+        return cached
 
     statement = (
         select(
@@ -347,7 +365,7 @@ def get_account_summary(
         .where(Transaction.account_id == account_id)
     )
     row = session.execute(statement).one()
-    return AccountSummaryResponse(
+    result = AccountSummaryResponse(
         account_id=account.id,
         currency=account.currency,
         total_income=row.total_income,
@@ -355,6 +373,10 @@ def get_account_summary(
         net_cash_flow=row.net_cash_flow,
         transaction_count=row.transaction_count,
     )
+    cached_ok = set_cached_model(account_id, "summary", result)
+    if response is not None:
+        response.headers["X-Cache"] = "MISS" if cached_ok else "BYPASS"
+    return result
 
 
 @app.get(
@@ -363,6 +385,7 @@ def get_account_summary(
 )
 def get_account_analytics(
     account_id: int,
+    response: Response = None,  # type: ignore[assignment]
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
@@ -374,6 +397,12 @@ def get_account_analytics(
         raise HTTPException(
             status_code=403, detail="Forbidden: You do not have access to this account."
         )
+
+    cached = get_cached_model(account_id, "analytics", AccountAnalyticsResponse)
+    if cached is not None:
+        if response is not None:
+            response.headers["X-Cache"] = "HIT"
+        return cached
 
     statement = (
         select(Transaction)
@@ -382,7 +411,11 @@ def get_account_analytics(
     )
     transactions = session.scalars(statement).all()
 
-    return compute_account_analytics(account=account, transactions=transactions)
+    result = compute_account_analytics(account=account, transactions=transactions)
+    cached_ok = set_cached_model(account_id, "analytics", result)
+    if response is not None:
+        response.headers["X-Cache"] = "MISS" if cached_ok else "BYPASS"
+    return result
 
 
 @app.get(
@@ -391,6 +424,7 @@ def get_account_analytics(
 )
 def get_account_risk(
     account_id: int,
+    response: Response = None,  # type: ignore[assignment]
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
@@ -402,6 +436,12 @@ def get_account_risk(
         raise HTTPException(
             status_code=403, detail="Forbidden: You do not have access to this account."
         )
+
+    cached = get_cached_model(account_id, "risk", RiskReportResponse)
+    if cached is not None:
+        if response is not None:
+            response.headers["X-Cache"] = "HIT"
+        return cached
 
     statement = (
         select(Transaction)
@@ -411,7 +451,11 @@ def get_account_risk(
     transactions = session.scalars(statement).all()
 
     analytics = compute_account_analytics(account=account, transactions=transactions)
-    return compute_account_risk(account=account, transactions=transactions, analytics=analytics)
+    result = compute_account_risk(account=account, transactions=transactions, analytics=analytics)
+    cached_ok = set_cached_model(account_id, "risk", result)
+    if response is not None:
+        response.headers["X-Cache"] = "MISS" if cached_ok else "BYPASS"
+    return result
 
 
 @app.post("/api/transactions/import")
@@ -554,6 +598,9 @@ async def import_transactions(
         )
     except Exception:
         raise HTTPException(status_code=500, detail="Transaction import failed.") from None
+
+    if result.imported_count > 0:
+        invalidate_account_cache(account_id)
 
     return {
         "imported_count": result.imported_count,

@@ -9,7 +9,7 @@ import traceback
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, select, text
@@ -33,6 +33,7 @@ from app.categorizer import (
 )
 from app.database import SessionLocal, engine
 from app.hdfc_xls_parser import parse_hdfc_xls
+from app.importer import persist_statement_import
 from app.init_db import init_database
 from app.models import Account, Merchant, MerchantRule, Transaction, User
 from app.risk import compute_account_risk
@@ -417,6 +418,7 @@ def get_account_risk(
 async def import_transactions(
     account_id: int,
     file: UploadFile = File(...),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
@@ -541,60 +543,26 @@ async def import_transactions(
         )
 
     try:
-        # Pre-fetch user's merchant category rules for priority mapping
-        user_rules_map: dict[int, str] = {
-            rule.merchant_id: rule.category
-            for rule in session.scalars(
-                select(MerchantRule).where(MerchantRule.user_id == current_user.id)
-            ).all()
-        }
-
-        merchant_cache: dict[str, Merchant] = {}
-        for row in validated_rows:
-            normalized_name = row["merchant_name"]
-            merchant = merchant_cache.get(normalized_name)
-
-            if merchant is None:
-                merchant = session.scalar(
-                    select(Merchant).where(Merchant.normalized_name == normalized_name)
-                )
-                if merchant is None:
-                    merchant = Merchant(
-                        name=row["description"], normalized_name=normalized_name
-                    )
-                    session.add(merchant)
-                    session.flush()
-                merchant_cache[normalized_name] = merchant
-
-            # 1. User merchant rule takes highest priority
-            if merchant.id in user_rules_map:
-                category = user_rules_map[merchant.id]
-            else:
-                # 2. Deterministic categorizer fallback
-                category = categorize_transaction(
-                    description=row["description"],
-                    transaction_type=row["transaction_type"],
-                    amount=row["amount"],
-                )
-
-            session.add(
-                Transaction(
-                    account_id=account_id,
-                    merchant=merchant,
-                    amount=row["amount"],
-                    currency=row["currency"],
-                    transaction_date=row["transaction_date"],
-                    description=row["description"],
-                    category=category,
-                    transaction_type=row["transaction_type"],
-                )
-            )
-        session.commit()
+        result = persist_statement_import(
+            session,
+            account_id=account_id,
+            user_id=current_user.id,
+            validated_rows=validated_rows,
+            file_bytes=file_bytes,
+            filename=file.filename,
+            explicit_idempotency_key=idempotency_key,
+        )
     except Exception:
-        session.rollback()
         raise HTTPException(status_code=500, detail="Transaction import failed.") from None
 
-    return {"imported_count": len(validated_rows), "failed_count": 0, "errors": []}
+    return {
+        "imported_count": result.imported_count,
+        "failed_count": 0,
+        "errors": [],
+        "duplicate": result.duplicate,
+        "import_id": result.import_id,
+        "already_imported_count": result.already_imported_count,
+    }
 
 
 @app.get("/api/merchant-rules", response_model=list[MerchantRuleResponse])

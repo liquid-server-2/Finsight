@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.statement_import import StatementImport
     from app.models.transaction import Transaction
     from app.models.user import User
 
@@ -28,3 +29,6 @@ class Account(Base):
 
     user: Mapped[User] = relationship(back_populates="accounts")
     transactions: Mapped[list[Transaction]] = relationship(back_populates="account")
+    statement_imports: Mapped[list[StatementImport]] = relationship(
+        back_populates="account"
+    )

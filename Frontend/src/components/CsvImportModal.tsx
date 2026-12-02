@@ -26,6 +26,7 @@ export function CsvImportModal({
   const [generalError, setGeneralError] = useState<string | null>(null)
   const [rowErrors, setRowErrors] = useState<RowError[]>([])
   const [successCount, setSuccessCount] = useState<number | null>(null)
+  const [duplicateInfo, setDuplicateInfo] = useState<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   if (!isOpen) return null
@@ -48,6 +49,7 @@ export function CsvImportModal({
       setGeneralError(null)
       setRowErrors([])
       setSuccessCount(null)
+      setDuplicateInfo(null)
     }
   }
 
@@ -67,6 +69,7 @@ export function CsvImportModal({
     setGeneralError(null)
     setRowErrors([])
     setSuccessCount(null)
+    setDuplicateInfo(null)
 
     try {
       const formData = new FormData()
@@ -97,6 +100,11 @@ export function CsvImportModal({
         return
       }
 
+      if (data?.duplicate) {
+        setDuplicateInfo(data.already_imported_count ?? 0)
+        return
+      }
+
       const imported = data?.imported_count ?? 0
       setSuccessCount(imported)
       onImportSuccess(imported)
@@ -114,6 +122,7 @@ export function CsvImportModal({
     setGeneralError(null)
     setRowErrors([])
     setSuccessCount(null)
+    setDuplicateInfo(null)
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
     }
@@ -165,7 +174,24 @@ export function CsvImportModal({
           </div>
         )}
 
-        {successCount !== null ? (
+        {duplicateInfo !== null ? (
+          <div className="import-success-card">
+            <div className="success-icon">i</div>
+            <h3>Already Imported</h3>
+            <p>
+              This statement was already imported into <strong>{account?.name}</strong> (
+              <strong>{duplicateInfo}</strong> transactions). No duplicate entries were created.
+            </p>
+            <button
+              type="button"
+              className="primary-btn"
+              style={{ marginTop: '16px', width: '100%' }}
+              onClick={handleModalClose}
+            >
+              Done
+            </button>
+          </div>
+        ) : successCount !== null ? (
           <div className="import-success-card">
             <div className="success-icon">✓</div>
             <h3>Import Successful!</h3>

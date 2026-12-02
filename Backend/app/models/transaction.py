@@ -12,6 +12,7 @@ from app.database import Base
 if TYPE_CHECKING:
     from app.models.account import Account
     from app.models.merchant import Merchant
+    from app.models.statement_import import StatementImport
 
 
 class Transaction(Base):
@@ -20,6 +21,9 @@ class Transaction(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
+    import_id: Mapped[int | None] = mapped_column(
+        ForeignKey("statement_imports.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     merchant_id: Mapped[int | None] = mapped_column(
         ForeignKey("merchants.id"), nullable=True, index=True
     )
@@ -40,3 +44,6 @@ class Transaction(Base):
 
     account: Mapped[Account] = relationship(back_populates="transactions")
     merchant: Mapped[Merchant | None] = relationship(back_populates="transactions")
+    statement_import: Mapped[StatementImport | None] = relationship(
+        back_populates="transactions"
+    )

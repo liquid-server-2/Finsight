@@ -182,7 +182,7 @@ class TestRedisCacheLayer(unittest.TestCase):
             session=self.session,
         )
         self.assertEqual(resp_after.headers.get("X-Cache"), "MISS")
-        categories = {c.category for c in analytics_after.category_breakdown}
+        categories = {c.category for c in analytics_after.spending_by_category}
         self.assertIn("Shopping", categories)
 
     @unittest.skipUnless(HAS_REDIS, "Redis integration tests require REDIS_URL")
